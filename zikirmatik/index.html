@@ -9,6 +9,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Zikirmatik">
 <title>Zikirmatik</title>
+<meta name="claude:search" content="Dijital zikirmatik (tesbih sayacı) uygulaması. Büyük yuvarlak düğmeye dokunarak zikir sayılır; hedef, tur, toplam ve günlük sayı tutulur. Koyu yeşil ve altın renkli, telefona uygun tasarım; titreşim, ses ve tesbihat modu ayarları var.">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -151,11 +152,19 @@
   .small { font-size: 12px; color: var(--muted); padding: 4px 6px 10px; line-height: 1.5; }
 
   .toast {
-    position: fixed; left: 50%; top: calc(var(--safe-t) + 14px); transform: translate(-50%, -150%);
+    position: fixed; left: 50%; top: calc(var(--safe-t) + 14px); transform: translate(-50%, calc(-100% - 60px));
     background: var(--gold); color: #1b1405; padding: 10px 18px; border-radius: 999px; font-weight: 700;
     transition: transform .25s ease; z-index: 20; box-shadow: 0 8px 24px rgba(0,0,0,.3); white-space: nowrap;
   }
   .toast.show { transform: translate(-50%, 0); }
+
+  .dlg { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.55); display: grid; place-items: center; padding: 24px; }
+  .dlg[hidden] { display: none; }
+  .dlg-box { background: var(--bg2); border: 1px solid var(--line); border-radius: 20px; padding: 20px; width: min(100%, 340px); }
+  .dlg-box p { margin: 0 0 18px; line-height: 1.45; white-space: pre-line; }
+  .dlg-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .dlg-btns button { height: 46px; border-radius: 12px; background: rgba(255,255,255,.06); border: 1px solid var(--line); font-weight: 600; }
+  .dlg-btns .yes { background: var(--danger); border-color: var(--danger); color: #fff; }
 
   @media (max-height: 620px) {
     .zikir-pick .meaning { display: none; }
@@ -274,6 +283,13 @@
 
 <div class="toast" id="toast"></div>
 
+<div class="dlg" id="dlg" role="dialog" aria-modal="true" hidden>
+  <div class="dlg-box">
+    <p id="dlgMsg"></p>
+    <div class="dlg-btns"><button id="dlgNo">Vazgeç</button><button id="dlgYes" class="yes">Evet</button></div>
+  </div>
+</div>
+
 <script>
 (() => {
   const KEY = 'zikirmatik.v1';
@@ -307,12 +323,23 @@
   if (!state.today || state.today.day !== todayKey()) state.today = { day: todayKey(), n: 0 };
 
   let saveTimer;
-  const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => localStorage.setItem(KEY, JSON.stringify(state)), 150); };
-  const saveNow = () => { clearTimeout(saveTimer); localStorage.setItem(KEY, JSON.stringify(state)); };
+  const saveNow = () => { clearTimeout(saveTimer); try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {} };
+  const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 150); };
   window.addEventListener('pagehide', saveNow);
   document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); else wake(); });
 
   const $ = id => document.getElementById(id);
+  // In-page confirm (native confirm() is blocked in some embedded views)
+  function ask(msg) {
+    return new Promise(res => {
+      const d = $('dlg'); $('dlgMsg').textContent = msg; d.hidden = false;
+      const done = v => { d.hidden = true; $('dlgYes').onclick = $('dlgNo').onclick = d.onclick = null; res(v); };
+      $('dlgYes').onclick = () => done(true);
+      $('dlgNo').onclick = () => done(false);
+      d.onclick = e => { if (e.target === d) done(false); };
+      $('dlgYes').focus();
+    });
+  }
   const cur = () => state.zikirs.find(z => z.id === state.current) || state.zikirs[0];
   const fmt = n => n.toLocaleString('tr-TR');
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -410,6 +437,7 @@
   counter.addEventListener('pointerleave', release);
   counter.addEventListener('contextmenu', e => e.preventDefault());
   document.addEventListener('keydown', e => {
+    if (!$('dlg').hidden) return;
     if (document.querySelector('.sheet.open')) { if (e.key === 'Escape') closeSheets(); return; }
     if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) increment(); }
     else if (e.key === 'Backspace') { e.preventDefault(); undo(); }
@@ -419,9 +447,9 @@
   $('btnReset').onclick = () => {
     const z = cur();
     if (!z.count && !z.tours) return;
-    if (confirm(z.name + ' sayacı ve tur sayısı sıfırlansın mı?\n(Toplam sayı korunur.)')) {
+    ask(z.name + ' sayacı ve tur sayısı sıfırlansın mı?\n(Toplam sayı korunur.)').then(ok => { if (!ok) return;
       z.count = 0; z.tours = 0; render(); save();
-    }
+    });
   };
 
   // Sheets
@@ -460,11 +488,12 @@
     if (del) {
       e.stopPropagation();
       const z = state.zikirs.find(x => x.id === del.dataset.del);
-      if (z && confirm('"' + z.name + '" silinsin mi?')) {
+      if (z) ask('"' + z.name + '" silinsin mi?').then(ok => {
+        if (!ok) return;
         state.zikirs = state.zikirs.filter(x => x !== z);
         if (state.current === z.id) state.current = state.zikirs[0].id;
         renderList(); render(); save();
-      }
+      });
       return;
     }
     const item = e.target.closest('.z-item');
@@ -514,9 +543,9 @@
   }
   $('btnSettings').onclick = () => openSheet('sheetSettings');
   $('btnWipe').onclick = () => {
-    if (confirm('Tüm zikirler, sayaçlar ve ayarlar silinecek. Emin misiniz?')) {
-      state = freshState(); saveNow(); location.reload();
-    }
+    ask('Tüm zikirler, sayaçlar ve ayarlar silinecek. Emin misiniz?').then(ok => {
+      if (ok) { state = freshState(); saveNow(); location.reload(); }
+    });
   };
 
   // Wake lock
